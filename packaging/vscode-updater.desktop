@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Actualizador de VS Code
+GenericName=Actualización de VS Code
+Comment=Comprueba e instala actualizaciones de VS Code desde el tarball oficial
+Exec=/home/aranor/.cargo/bin/vscode-updater
+Icon=vscode-updater
+Terminal=false
+Categories=Development;
+Keywords=vscode;code;visual studio;actualizar;update;
+StartupNotify=true

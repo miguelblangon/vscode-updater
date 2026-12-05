@@ -14,6 +14,7 @@ _Última actualización: 2026-12-05_
 | Instalador tarball: descarga con bytes reales, intercambio atómico por doble `rename` (con reposición si falla), `bin/code` como chequeo de salud y `.desktop` | `src/adapters/tarball.rs` | 4 tests unitarios; URL y `Content-Length` verificados con `curl -I` (403 288 354 B para la 1.149.0) |
 | GUI iced 0.14 (Elm: estado/mensaje/update/view) con registro en vivo, estado «no instalado» y botón **Instalar** | `src/gui/app.rs` | prueba de humo: 8 s vivo sin stderr (exit 124 del timeout) |
 | Bomba de eventos: cola compartida + tareas encadenadas (progreso → ventana); el % de la descarga sale de los bytes reales, no de la fracción de barra | `src/gui/app.rs` (`QueueReporter`, `pump`) | 2 tests; clippy sin avisos; prueba de humo |
+| Instalación de producción sin root: binario release con `cargo install` (`~/.cargo/bin/vscode-updater`), entrada de menú y iconos en hicolor, plantillas versionadas | `packaging/vscode-updater.desktop`, `packaging/icon.svg` | `desktop-file-validate` OK; smoke del binario instalado (exit 124); `update-desktop-database` + `kbuildsycoca6` refrescados |
 | Suite completa | `cargo test` | **27/27 ok**; `cargo clippy --all-targets` sin un solo aviso |
 
 ## Pendiente / deuda conocida
@@ -31,6 +32,16 @@ _Última actualización: 2026-12-05_
 - 📋 Sin CI: propuesta futura, GitHub Actions con `cargo test` en push.
 - 📋 Sin LICENSE (decidir: MIT es lo habitual para esto).
 - 📋 Sin PKGBUILD propio: la app se compila/instala a mano con cargo.
+  La ruta «paquete de verdad» (PKGBUILD → `/usr/bin` con `pacman -U`)
+  exigiría sudo una vez; la instalación actual (cargo + XDG de usuario)
+  es deliberadamente sin root.
+- 📋 Agrupación en la barra de tareas de Wayland: iced 0.14 no fija
+  `app_id` (winit 0.30 solo lo usa si llega por `platform_specific`,
+  verificado en su código fuente), así que el `.desktop` no lleva
+  `StartupWMClass`. La entrada del menú y el lanzamiento funcionan;
+  lo que puede fallar es que KDE asocie la ventana lanzada con el
+  icono del lanzador. Pendiente: fijar `app_id` en la app o reglas de
+  ventana locales.
 - 📋 GUI sin pulir: ancho fijo 520 px, sin redimensionado fino ni
   icono de ventana.
 
