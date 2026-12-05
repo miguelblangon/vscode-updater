@@ -1,9 +1,9 @@
 //! Adaptador: última versión desde GitHub Releases.
 //!
 //! VS Code publica sus releases en GitHub (`microsoft/vscode`) y de ahí
-//! descarga el paquete AUR al reconstruirse. Preguntarle a GitHub
-//! «¿cuál es la última?» es la respuesta más honesta a «¿qué me va a
-//! instalar paru?».
+//! se descargan los tarballs oficiales. Preguntarle a GitHub «¿cuál es
+//! la última?» es la respuesta más honesta a «¿qué versión puedo
+//! instalar?».
 //!
 //! La API no requiere autenticación para consultas occasionales
 //! (límite ~60 peticiones/hora por IP, de sobra para esta app).

@@ -1,8 +1,8 @@
 //! Adaptador: la ventana (iced 0.14).
 //!
 //! Esta es la única parte del proyecto que conoce iced. Todo lo demás
-//! (dominio, puertos, adaptadores de pacman/GitHub/paru) funcionaría
-//! igual desde una interfaz de terminal.
+//! (dominio, puertos, adaptadores de GitHub/instalación local/tarball)
+//! funcionaría igual desde una interfaz de terminal.
 //!
 //! ## La arquitectura Elm, en cuatro piezas
 //!
@@ -26,9 +26,9 @@
 //! Las [`Task`] se ejecutan en un pool de hilos (uno por CPU, lo
 //! verifica el ejecutor `futures::executor::ThreadPool` que usa iced
 //! por defecto). El bucle de eventos de la ventana vive en el hilo
-//! principal, separado del pool. Así, cuando `paru` tarda minutos, lo
-//! que se bloquea es un worker del pool, no la interfaz: la ventana
-//! sigue respondiendo y puede mostrar «Actualizando…».
+//! principal, separado del pool. Así, cuando la descarga tarda un
+//! rato, lo que se bloquea es un worker del pool, no la interfaz: la
+//! ventana sigue respondiendo y puede mostrar «Actualizando…».
 //!
 //! ## Cómo llega el progreso EN VIVO a la ventana
 //!
@@ -59,8 +59,8 @@ use iced::{Size, Task, color};
 use crate::domain::update::{UpdateState, decide};
 use crate::domain::version::Version;
 use crate::ports::{
-    CleanError, Cleaner, InstalledError, InstalledVersionSource, LatestVersionSource,
-    ProgressReporter, ProgressUpdate, SourceError, UpdateError, UpdateEvent, Updater,
+    InstalledError, InstalledVersionSource, LatestVersionSource, ProgressReporter, ProgressUpdate,
+    SourceError, UpdateError, UpdateEvent, Updater,
 };
 
 /// Cada cuántos milisegundos la bomba comprueba la cola. Suficiente
@@ -74,18 +74,18 @@ const PUMP_INTERVAL_MS: u64 = 150;
 const LOG_CAP: usize = 2000;
 
 /// Líneas de registro que se muestran en la caja (la cola es lo que
-/// interesa mientras paru trabaja; el resto queda en memoria).
+/// interesa mientras la actualización trabaja; el resto queda en memoria).
 const LOG_TAIL: usize = 120;
 
 // ---------------------------------------------------------------------------
 // Puertos que necesita la interfaz (inyectados desde main, no construidos aquí)
 // ---------------------------------------------------------------------------
 
-/// Las tres «máquinas» que la ventana usa sin saber qué hay detrás.
+/// Las máquinas que la ventana usa sin saber qué hay detrás.
 ///
 /// Fíjate en el tipo: `Arc<dyn Trait>`, no tipos concretos. La GUI
 /// depende de los CONTRATOS (`LatestVersionSource`, …), nunca de
-/// `GitHubLatest` o `ParuUpdater`. Eso es la inversión de dependencias
+/// `GitHubLatest` o `TarballInstaller`. Eso es la inversión de dependencias
 /// de la hexagonal: las flechas apuntan hacia dentro.
 ///
 /// `Arc` porque los hilos del pool necesitan propiedad compartida
@@ -99,8 +99,6 @@ pub struct Ports {
     pub latest: Arc<dyn LatestVersionSource + Send + Sync>,
     /// Ejecuta la actualización real del sistema.
     pub updater: Arc<dyn Updater + Send + Sync>,
-    /// Limpia la caché de pacman y los paquetes huérfanos.
-    pub cleaner: Arc<dyn Cleaner + Send + Sync>,
 }
 
 // ---------------------------------------------------------------------------
@@ -115,9 +113,10 @@ pub struct Ports {
 pub enum Message {
     /// Comprueba las versiones (al arrancar y al pulsar «Reintentar»).
     CheckVersions,
-    /// La comprobación terminó: las dos versiones, o el motivo del fallo.
-    VersionsArrived(Result<(Version, Version), CheckError>),
-    /// El usuario pidió actualizar.
+    /// La comprobación terminó: las dos versiones (la instalada puede
+    /// faltar —entonces se ofrece instalar—) o el motivo del fallo.
+    VersionsArrived(Result<(Option<Version>, Version), CheckError>),
+    /// El usuario pidió instalar o actualizar.
     UpdateRequested,
     /// Lote de eventos vaciado de la cola por la bomba
     /// ([`pump`]): líneas de salida, fotos de progreso…
@@ -126,12 +125,6 @@ pub enum Message {
     /// actualización (llega justo después de que la cola reciba su
     /// último evento `Finished`).
     UpdateFinished(Result<(), UpdateError>),
-    /// El usuario pidió limpiar. La primera pulsación solo pide
-    /// confirmación; la segunda ejecuta la limpieza de verdad.
-    CleanRequested,
-    /// La limpieza terminó: registro combinado de lo hecho, o el motivo
-    /// del fallo.
-    CleanFinished(Result<String, CleanError>),
 }
 
 /// Por qué falló la comprobación de versiones.
@@ -141,7 +134,7 @@ pub enum Message {
 /// manera. El mensaje concreto viaja dentro.
 #[derive(Debug, Clone)]
 pub enum CheckError {
-    /// Falló la lectura de la versión instalada (pacman).
+    /// Falló la lectura de la instalación local (el manifest).
     Installed(InstalledError),
     /// Falló la consulta de la última versión (GitHub).
     Latest(SourceError),
@@ -167,7 +160,7 @@ impl fmt::Display for CheckError {
 /// existir porque son variantes distintas.
 #[derive(Debug, Clone)]
 pub enum Phase {
-    /// Consultando pacman y GitHub.
+    /// Consultando la instalación local y GitHub.
     Checking,
     /// Versiones conocidas; [`App::situation`] dice qué corresponde hacer.
     Ready,
@@ -176,8 +169,6 @@ pub enum Phase {
     /// La actualización está en marcha; la ventana sigue viva gracias
     /// al pool de hilos.
     Updating,
-    /// La limpieza (caché + huérfanos) está en marcha.
-    Cleaning,
 }
 
 /// El estado completo de la ventana.
@@ -198,9 +189,6 @@ pub struct App {
     /// existe mientras hay una actualización en marcha; la bomba la
     /// vacía y la convierte en mensajes.
     queue: Option<Arc<Mutex<VecDeque<UpdateEvent>>>>,
-    /// La limpieza pide confirmación: la primera pulsación la marca, la
-    /// segunda ejecuta. Cualquier otro mensaje la descarta.
-    clean_confirm: bool,
 }
 
 impl App {
@@ -215,7 +203,6 @@ impl App {
             log_lines: Vec::new(),
             progress: None,
             queue: None,
-            clean_confirm: false,
         };
 
         let task = Self::check_versions(&app.ports);
@@ -224,9 +211,10 @@ impl App {
 
     /// Devuelve una tarea que consulta las dos versiones en segundo plano.
     ///
-    /// Las llamadas son bloqueantes (reqwest blocking, pacman), pero eso
-    /// es seguro aquí: la tarea se ejecuta en un worker del pool, lejos
-    /// del hilo de la ventana (ver la nota del módulo).
+    /// Las llamadas son bloqueantes (reqwest blocking, lectura del
+    /// manifest), pero eso es seguro aquí: la tarea se ejecuta en un
+    /// worker del pool, lejos del hilo de la ventana (ver la nota del
+    /// módulo).
     fn check_versions(ports: &Ports) -> Task<Message> {
         // Clonamos los Arc ANTES de moverlos dentro del async: cada
         // tarea necesita su propia referencia compartida.
@@ -235,13 +223,21 @@ impl App {
 
         Task::perform(
             async move {
-                let installed = installed_source.installed();
+                // «No instalado» NO es un error: es un estado de negocio
+                // (el dominio lo llama `NotInstalled` y la ventana
+                // ofrecerá instalar). Solo los fallos reales suben como
+                // `Err`.
+                let installed = match installed_source.installed() {
+                    Ok(version) => Ok(Some(version)),
+                    Err(InstalledError::NotInstalled) => Ok(None),
+                    Err(error) => Err(error),
+                };
                 let latest = latest_source.latest();
                 (installed, latest)
             },
             // Esta función traduce el resultado «plano» de la tarea al
             // mensaje que entiende update. Prioridad al error de la
-            // versión instalada: sin ella, la comparación no tiene caso.
+            // instalación: si ella falla, la comparación no tiene caso.
             |(installed, latest)| match (installed, latest) {
                 (Ok(installed), Ok(latest)) => Message::VersionsArrived(Ok((installed, latest))),
                 (Err(error), _) => Message::VersionsArrived(Err(CheckError::Installed(error))),
@@ -250,15 +246,14 @@ impl App {
         )
     }
 
-    /// La decisión de negocio, si ya hay versiones que comparar.
+    /// La decisión de negocio, en cuanto conocemos la última versión.
     ///
     /// Aquí la GUI pregunta al DOMINIO (`decide`), no inventa reglas
-    /// propias: «¿hay actualización?» es una pregunta del negocio.
+    /// propias: «¿hay actualización?» (o «¿hay que instalar?») es una
+    /// pregunta del negocio. La instalación puede faltar (`None`): el
+    /// dominio la traduce en `NotInstalled`.
     fn situation(&self) -> Option<UpdateState> {
-        match (self.installed, self.latest) {
-            (Some(installed), Some(latest)) => Some(decide(installed, latest)),
-            _ => None,
-        }
+        self.latest.map(|latest| decide(self.installed, latest))
     }
 }
 
@@ -269,10 +264,10 @@ impl App {
 /// La implementación de la GUI para el puerto [`ProgressReporter`]:
 /// deposita cada evento en la cola compartida.
 ///
-/// Los hilos del actualizador (los que leen la salida de paru y el que
-/// vigila la descarga) solo pueden tocar ESTO. Nadie muta el estado de
-/// la ventana desde fuera de `update`: esa es la regla de oro de Elm,
-/// y la cola es lo que la respeta mientras el trabajo sigue de fondo.
+/// El hilo del actualizador (el que descarga y cuenta bytes) solo
+/// puede tocar ESTO. Nadie muta el estado de la ventana desde fuera de
+/// `update`: esa es la regla de oro de Elm, y la cola es lo que la
+/// respeta mientras el trabajo sigue de fondo.
 struct QueueReporter {
     queue: Arc<Mutex<VecDeque<UpdateEvent>>>,
 }
@@ -337,11 +332,6 @@ fn completed_bar() -> ProgressUpdate {
 /// Procesa un mensaje. Devuelve la tarea de fondo que corresponda
 /// ( [`Task::none`] si no hay ninguna).
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
-    // La confirmación de limpieza es frágil a propósito: cualquier otra
-    // interacción la descarta, así «confirmar» nunca queda colgado sin
-    // más. Leemos el valor anterior ANTES de pisarlo.
-    let previous_confirm = std::mem::replace(&mut app.clean_confirm, false);
-
     match message {
         Message::CheckVersions => {
             app.phase = Phase::Checking;
@@ -352,7 +342,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
 
         Message::VersionsArrived(Ok((installed, latest))) => {
-            app.installed = Some(installed);
+            // `installed` ya es `Option`: `None` significa «aún no hay
+            // instalación local» y la ventana ofrecerá instalar.
+            app.installed = installed;
             app.latest = Some(latest);
             app.phase = Phase::Ready;
             Task::none()
@@ -364,9 +356,10 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
 
         Message::UpdateRequested => {
-            // El destino es la última versión conocida. Si no la
-            // conocemos no hay nada que actualizar (el botón ni siquiera
-            // se muestra en ese caso, pero nos defendemos).
+            // El destino es la última versión conocida: actualizar o
+            // instalar, el adaptador baja esa versión sea cual sea. Si
+            // no la conocemos no hay nada que hacer (el botón ni
+            // siquiera se muestra en ese caso, pero nos defendemos).
             let Some(target) = app.latest else {
                 return Task::none();
             };
@@ -458,47 +451,11 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
 
         Message::UpdateFinished(Err(error)) => {
-            // Caso típico: la contraseña gráfica se canceló o pacman
-            // devolvió error. El detalle ya viene dentro del error.
+            // Caso típico: la descarga se interrumpió, no hubo espacio
+            // en disco o el tarball llegó roto. El detalle ya viene
+            // dentro del error.
             app.progress = None;
             app.queue = None;
-            app.phase = Phase::Broken(error.to_string());
-            Task::none()
-        }
-
-        Message::CleanRequested => {
-            if !previous_confirm {
-                // Primera pulsación: pide confirmación en vez de borrar.
-                app.clean_confirm = true;
-                return Task::none();
-            }
-
-            // Segunda pulsación: a limpiar. Tarda segundos (no minutos)
-            // pero también bloquea: va en su tarea, como el resto.
-            app.phase = Phase::Cleaning;
-            app.log_lines.clear();
-
-            let cleaner = Arc::clone(&app.ports.cleaner);
-            Task::perform(async move { cleaner.clean() }, Message::CleanFinished)
-        }
-
-        Message::CleanFinished(Ok(log)) => {
-            // El registro de la limpieza ocupa el sitio del anterior.
-            // Limpiar no cambia las versiones instaladas, así que
-            // volvemos al reposo… o, si llegamos aquí desde «Algo
-            // falló» sin versiones conocidas, las volvemos a pedir.
-            app.log_lines = log.lines().map(str::to_owned).collect();
-            if app.installed.is_some() && app.latest.is_some() {
-                app.phase = Phase::Ready;
-                Task::none()
-            } else {
-                app.phase = Phase::Checking;
-                App::check_versions(&app.ports)
-            }
-        }
-
-        Message::CleanFinished(Err(error)) => {
-            // Caso típico: la ventana de contraseña se canceló.
             app.phase = Phase::Broken(error.to_string());
             Task::none()
         }
@@ -539,9 +496,11 @@ pub fn view(app: &App) -> Column<'_, Message> {
             Some(progress) => text(progress.phase.clone()),
             None => text("Actualizando… esto puede tardar unos minutos."),
         },
-        Phase::Cleaning => text("Limpiando el sistema…"),
         Phase::Broken(reason) => text(format!("Algo falló: {reason}")).color(color!(0xc0392b)),
         Phase::Ready => match situation {
+            Some(UpdateState::NotInstalled) => {
+                text("VS Code no está instalado en este equipo.").color(color!(0xd35400))
+            }
             Some(UpdateState::UpToDate) => text("Estás al día ✔").color(color!(0x27ae60)),
             Some(UpdateState::UpdateAvailable) => text("Hay una versión nueva disponible."),
             None => text(""),
@@ -554,8 +513,14 @@ pub fn view(app: &App) -> Column<'_, Message> {
     let main_action = match (&app.phase, situation) {
         (Phase::Checking, _) => button("Comprobando…"),
         (Phase::Updating, _) => button("Actualizando…"),
-        (Phase::Cleaning, _) => button("Espera…"),
         (Phase::Broken(_), _) => button("Reintentar").on_press(Message::CheckVersions),
+        (Phase::Ready, Some(UpdateState::NotInstalled)) => {
+            // Primera vez: no hay instalación local, el botón INSTALA.
+            let target = app.latest.map_or_else(|| "?".to_owned(), |v| v.to_string());
+            button(text(format!("Instalar {target}")))
+                .style(button::primary)
+                .on_press(Message::UpdateRequested)
+        }
         (Phase::Ready, Some(UpdateState::UpdateAvailable)) => {
             let target = app.latest.map_or_else(|| "?".to_owned(), |v| v.to_string());
             button(text(format!("Actualizar a {target}")))
@@ -565,24 +530,7 @@ pub fn view(app: &App) -> Column<'_, Message> {
         (Phase::Ready, _) => button("Comprobar de nuevo").on_press(Message::CheckVersions),
     };
 
-    // El botón de limpieza, con su doble pulsación: borrar ficheros del
-    // sistema nunca debe ser un accidente. Y mientras una operación va
-    // en marcha (comprobar, actualizar, limpiar), la otra se muestra
-    // deshabilitada: un botón sin `on_press` lo está solo.
-    let clean_action = match app.phase {
-        Phase::Cleaning => button("Limpiando…"),
-        Phase::Checking | Phase::Updating => button("Limpiar…"),
-        Phase::Ready | Phase::Broken(_) if app.clean_confirm => {
-            button(text("¿Seguro? Pulsa de nuevo para limpiar"))
-                .style(button::danger)
-                .on_press(Message::CleanRequested)
-        }
-        Phase::Ready | Phase::Broken(_) => {
-            button("Limpiar caché").on_press(Message::CleanRequested)
-        }
-    };
-
-    let actions = row![main_action, clean_action].spacing(8);
+    let actions = main_action;
 
     // El bloque de progreso: barra + detalle. Solo existe cuando hay
     // una foto (durante la actualización y justo después de acabar).
@@ -593,12 +541,16 @@ pub fn view(app: &App) -> Column<'_, Message> {
 
         // El detalle con bytes solo tiene sentido durante la descarga,
         // cuando conocemos las dos puntas (lo que ha caído y el total).
+        // El porcentaje se calcula de los BYTES, no de la fracción de
+        // barra: la fracción reparte la barra entre descarga,
+        // descompresión y acceso directo, pero el % debe ser el real de
+        // la descarga.
         let detail = match (progress.downloaded, progress.total) {
-            (Some(done), Some(total)) => text(format!(
+            (Some(done), Some(total)) if total > 0 => text(format!(
                 "{} de {} ({}%)",
                 human_bytes(done),
                 human_bytes(total),
-                (progress.fraction * 100.0) as u32,
+                done.saturating_mul(100) / total,
             )),
             _ => text(""),
         };
@@ -607,7 +559,7 @@ pub fn view(app: &App) -> Column<'_, Message> {
     });
 
     // El registro en vivo: guardamos todo el histórico (con tope), pero
-    // mostramos la cola —lo interesante mientras paru trabaja— dentro
+    // mostramos la cola —lo interesante mientras se actualiza— dentro
     // de una caja con scroll.
     let log_text = if app.log_lines.is_empty() {
         "Aquí aparecerá el registro de la actualización…".to_owned()
@@ -676,9 +628,9 @@ mod tests {
         assert_eq!(human_bytes(0), "0 B");
         assert_eq!(human_bytes(999), "999 B");
         assert_eq!(human_bytes(1500), "1.5 KB");
-        // El paquete real de VS Code medía esto (verificado contra el
+        // El tarball real de VS Code medía esto (verificado contra el
         // Content-Length del servidor de Microsoft).
-        assert_eq!(human_bytes(287_782_630), "287.8 MB");
+        assert_eq!(human_bytes(403_288_354), "403.3 MB");
         assert_eq!(human_bytes(3_000_000_000), "3.0 GB");
     }
 

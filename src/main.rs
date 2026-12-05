@@ -2,10 +2,11 @@
 //!
 //! ## Qué hace
 //!
-//! Compara la versión instalada del paquete AUR
-//! `visual-studio-code-bin` (leída de pacman) con la última publicada
-//! en GitHub, y permite actualizar con un botón: `paru` reconstruye el
-//! paquete y `pkexec` pide la contraseña en una ventana gráfica.
+//! Compara la versión instalada en `~/.local/apps/vscode` (el tarball
+//! oficial de Microsoft, leída de su `package.json`) con la última
+//! publicada en GitHub, y permite instalar o actualizar con un botón:
+//! descarga el tarball oficial, lo descomprime y lo deja en su sitio —
+//! sin root, sin contraseña y sin sistema de paquetes de por medio.
 //!
 //! ## Arquitectura hexagonal, en un vistazo
 //!
@@ -17,12 +18,13 @@
 //!            └────────────────▲───────────────────────────┘
 //!                             │ dependen de él
 //!   gui (iced) ──────► puertos (traits) ◄────── adapters
-//!   pacman · github · paru          (implementan los traits)
+//!   github · local · tarball        (implementan los traits)
 //! ```
 //!
 //! - `domain/`: las reglas de negocio. No conocen el sistema ni la red.
 //! - `ports/`: los contratos («qué necesitamos»), como traits.
-//! - `adapters/`: las implementaciones concretas (GitHub, pacman, paru).
+//! - `adapters/`: las implementaciones concretas (GitHub, instalación
+//!   local y tarball oficial).
 //! - `gui/`: la ventana iced; también es un adaptador, el que habla
 //!   con las personas.
 //!
@@ -39,10 +41,9 @@ mod ports;
 
 use std::sync::Arc;
 
-use adapters::aur::ParuUpdater;
-use adapters::clean::SystemCleaner;
 use adapters::github::GitHubLatest;
-use adapters::pacman::PacmanInstalled;
+use adapters::local::LocalInstalled;
+use adapters::tarball::TarballInstaller;
 use gui::app::Ports;
 
 fn main() -> iced::Result {
@@ -60,16 +61,15 @@ fn main() -> iced::Result {
 /// Construye los adaptadores concretos y los entrega como puertos.
 ///
 /// Esta es la única función del proyecto que conoce los tipos
-/// concretos (`GitHubLatest`, `PacmanInstalled`, `ParuUpdater`). Si
+/// concretos (`GitHubLatest`, `LocalInstalled`, `TarballInstaller`). Si
 /// mañana cambia GitHub por otra fuente, solo cambia una línea aquí.
 fn build_ports() -> Result<Ports, String> {
     let latest = GitHubLatest::new().map_err(|error| error.to_string())?;
-    let updater = ParuUpdater::new().map_err(|error| error.to_string())?;
+    let updater = TarballInstaller::new().map_err(|error| error.to_string())?;
 
     Ok(Ports {
-        installed: Arc::new(PacmanInstalled),
+        installed: Arc::new(LocalInstalled),
         latest: Arc::new(latest),
         updater: Arc::new(updater),
-        cleaner: Arc::new(SystemCleaner),
     })
 }

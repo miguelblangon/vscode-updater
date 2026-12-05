@@ -2,7 +2,7 @@
 name = "vscode-updater"
 version = "0.1.0"
 edition = "2024"
-description = "Actualizador gráfico de VS Code para CachyOS/Arch: compara tu versión con la última del AUR y actualiza con paru + pkexec"
+description = "Actualizador gráfico de VS Code para CachyOS/Arch: descarga el tarball oficial a tu home (~/.local/apps/vscode), sin root ni contraseña"
 
 [dependencies]
 iced = "0.14.0"

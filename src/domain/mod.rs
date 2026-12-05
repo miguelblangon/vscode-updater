@@ -1,6 +1,7 @@
 //! Dominio: el corazón de la aplicación.
 //!
-//! Esta capa NO conoce pacman, GitHub, iced ni nada externo. Solo guarda
+//! Esta capa NO conoce GitHub, el sistema de ficheros, iced ni nada
+//! externo. Solo guarda
 //! las reglas de negocio: qué es una versión de VS Code, cómo se comparan
 //! y qué significa «hay actualización disponible».
 //!

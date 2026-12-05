@@ -61,7 +61,9 @@ pub enum InstalledError {
 impl fmt::Display for InstalledError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            InstalledError::NotInstalled => write!(f, "VS Code no está instalado (vía AUR)"),
+            InstalledError::NotInstalled => {
+                write!(f, "VS Code no está instalado en ~/.local/apps/vscode")
+            }
             InstalledError::Query(detail) => {
                 write!(f, "no se pudo consultar el paquete: {}", detail)
             }
@@ -75,8 +77,8 @@ impl std::error::Error for InstalledError {}
 pub trait Updater {
     /// Ejecuta la actualización hacia la versión `target`. Es
     /// **bloqueante**: quien llame a esto debe hacerlo en un hilo
-    /// secundario, porque una actualización (descarga + construcción
-    /// del paquete) tarda minutos.
+    /// secundario, porque una actualización (descargar ~400 MB y
+    /// descomprimirlos) tarda un rato.
     ///
     /// Durante la ejecución el actualizador debe informar el progreso
     /// llamando a `report` (líneas de salida, fases, bytes de la
@@ -130,10 +132,10 @@ pub struct ProgressUpdate {
 /// Por qué falló (o no pudo empezar) la actualización.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UpdateError {
-    /// Falta la herramienta necesaria (por ejemplo, `paru`).
+    /// Falta la herramienta necesaria (por ejemplo, `tar`).
     ToolMissing(String),
-    /// La herramienta existió pero la actualización falló: contraseña
-    /// cancelada, pacman en error, descarga rota…
+    /// La herramienta existió pero la actualización falló: descarga
+    /// rota, sin espacio en disco, archivado corrupto…
     Failed(String),
 }
 
@@ -147,37 +149,3 @@ impl fmt::Display for UpdateError {
 }
 
 impl std::error::Error for UpdateError {}
-
-/// Puerto para la limpieza del sistema después de actualizar.
-///
-/// Actualizar instala paquetes nuevos; limpiar recupera el espacio que
-/// las versiones viejas y los paquetes huérfanos dejan atrás. Son
-/// operaciones separadas a propósito: quien usa la app puede querer
-/// actualizar sin limpiar, o limpiar sin actualizar.
-pub trait Cleaner {
-    /// Ejecuta la limpieza y devuelve el registro combinado de todo lo
-    /// hecho (para mostrarlo en la ventana). Es **bloqueante**: quien
-    /// llame a esto debe hacerlo en un hilo secundario.
-    fn clean(&self) -> Result<String, CleanError>;
-}
-
-/// Por qué falló la limpieza.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CleanError {
-    /// Falta una herramienta necesaria (pkexec, paccache…).
-    ToolMissing(String),
-    /// La herramienta existió pero la limpieza falló: elevación
-    /// cancelada, pacman en error…
-    Failed(String),
-}
-
-impl fmt::Display for CleanError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            CleanError::ToolMissing(detail) => write!(f, "herramienta faltante: {}", detail),
-            CleanError::Failed(detail) => write!(f, "la limpieza falló: {}", detail),
-        }
-    }
-}
-
-impl std::error::Error for CleanError {}

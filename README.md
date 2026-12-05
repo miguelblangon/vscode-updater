@@ -2,24 +2,23 @@
 
 Actualizador gráfico de VS Code para **CachyOS / Arch Linux**.
 
-Compara la versión que tienes instalada (paquete AUR
-`visual-studio-code-bin`, leída de pacman) con la última publicada en
-GitHub, y te la actualiza con un botón: `paru` reconstruye el paquete y
-`pkexec` pide la contraseña en una ventana gráfica — sin terminal.
+Compara la versión que tienes instalada en `~/.local/apps/vscode`
+(tarball oficial de Microsoft) con la última publicada en GitHub, y te
+la instala o actualiza con un botón: descarga el tarball, lo
+descomprime y lo deja en su sitio — sin root, sin contraseña y sin
+terminal.
 
 ## Qué muestra
 
 - Tu versión instalada y la última disponible.
-- El veredicto: «Estás al día ✔» o «Hay una versión nueva disponible».
-- Un botón **Actualizar a X.Y.Z** que ejecuta la actualización real.
+- El veredicto: «Estás al día ✔», «Hay una versión nueva disponible»
+  o «VS Code no está instalado en este equipo» (la primera vez, el
+  botón dice **Instalar**).
 - **Barra de progreso en vivo**: durante la descarga se rellena con los
-  bytes reales (`120.3 MB de 287.8 MB (42%)`) y después muestra la fase
-  en la que va makepkg (compilando, instalando…).
-- El **registro en tiempo real** de la actualización (salida de `paru`)
-  para que veas qué pasó de verdad.
-- El botón **Limpiar caché** (con doble confirmación): borra las
-  versiones viejas de la caché de pacman (`paccache -r`, conserva las 3
-  más recientes) y elimina los paquetes huérfanos.
+  bytes reales (`168.4 MB de 403.3 MB (42%)`) y después muestra la fase
+  en la que va (descomprimiendo, creando el acceso directo…).
+- El **registro en tiempo real** de la operación para que veas qué pasó
+  de verdad.
 
 ## Arquitectura
 
@@ -35,13 +34,15 @@ se enchufa por puertos (traits).
             └────────────────▲───────────────────────────┘
                              │ dependen de él
    gui (iced) ──────► puertos (traits) ◄────── adapters
-   pacman · github · paru          (implementan los traits)
+   github · local · tarball         (implementan los traits)
 ```
 
-- `src/domain/` — reglas de negocio puras (versión, comparación).
+- `src/domain/` — reglas de negocio puras (versión, comparación,
+  decisión).
 - `src/ports/` — contratos: «qué» necesitamos, no «cómo».
-- `src/adapters/` — GitHub (última versión), pacman (instalada),
-  paru + pkexec (actualización real).
+- `src/adapters/` — GitHub (última versión), instalación local
+  (versión instalada) y tarball oficial (instalación/actualización
+  real).
 - `src/gui/` — la ventana en iced (arquitectura Elm).
 - `src/main.rs` — raíz de composición: conecta las piezas.
 
@@ -50,9 +51,10 @@ colaborar/agentes: [`AGENTS.md`](AGENTS.md).
 
 ## Requisitos
 
-- CachyOS o Arch con `paru` instalado.
-- VS Code desde el AUR (`visual-studio-code-bin`).
+- Linux con `tar` en el PATH (cualquier distro; en CachyOS/Arch
+  ya viene de serie).
 - Rust/Cargo para compilarlo.
+- **Ningún root**: nada de instalar o actualizar pide contraseña.
 
 ## Uso
 
@@ -63,6 +65,6 @@ cargo run --release
 ## Desarrollo
 
 ```bash
-cargo test    # 34 tests unitarios (dominio + parseo + progreso + limpieza)
+cargo test    # 27 tests unitarios (dominio + parseo + instalación)
 cargo clippy  # lints
 ```
