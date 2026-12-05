@@ -1,0 +1,11 @@
+[package]
+name = "vscode-updater"
+version = "0.1.0"
+edition = "2024"
+description = "Actualizador gráfico de VS Code para CachyOS/Arch: compara tu versión con la última del AUR y actualiza con paru + pkexec"
+
+[dependencies]
+iced = "0.14.0"
+reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "blocking"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
