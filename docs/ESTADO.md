@@ -10,7 +10,7 @@ _Última actualización: 2026-12-05_
 | Dominio: `decide()` → `UpdateState` (`NotInstalled` / `UpToDate` / `UpdateAvailable`); nunca ofrece bajar | `src/domain/update.rs` | 4 tests unitarios |
 | Puertos: `LatestVersionSource`, `InstalledVersionSource`, `Updater`, `ProgressReporter` | `src/ports/mod.rs` | compilan; 3 implementaciones reales |
 | Adaptador GitHub (`releases/latest` de microsoft/vscode) | `src/adapters/github.rs` | 3 tests de parseo; endpoint consultado a mano (devolvió 1.149.0) |
-| Adaptador instalación local: versión leída de `resources/app/package.json` de `~/.local/apps/vscode` | `src/adapters/local.rs` | 4 tests unitarios; clave `"version"` verificada contra la instalación real (1.135.0) |
+| Adaptador instalación local: versión leída de `resources/app/package.json` de `~/.local/apps/vscode` | `src/adapters/local.rs` | 4 tests unitarios; clave `"version"` verificada contra la instalación real (1.149.0) |
 | Instalador tarball: descarga con bytes reales, intercambio atómico por doble `rename` (con reposición si falla), `bin/code` como chequeo de salud y `.desktop` | `src/adapters/tarball.rs` | 4 tests unitarios; URL y `Content-Length` verificados con `curl -I` (403 288 354 B para la 1.149.0) |
 | GUI iced 0.14 (Elm: estado/mensaje/update/view) con registro en vivo, estado «no instalado» y botón **Instalar** | `src/gui/app.rs` | prueba de humo: 8 s vivo sin stderr (exit 124 del timeout) |
 | Bomba de eventos: cola compartida + tareas encadenadas (progreso → ventana); el % de la descarga sale de los bytes reales, no de la fracción de barra | `src/gui/app.rs` (`QueueReporter`, `pump`) | 2 tests; clippy sin avisos; prueba de humo |

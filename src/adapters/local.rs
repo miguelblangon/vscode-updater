@@ -73,7 +73,7 @@ impl InstalledVersionSource for LocalInstalled {
 /// Se parsea con `serde_json` (la clave `"version"` de verdad, no un
 /// «busca texto y reza»): el fichero es JSON válido y la clave existe
 /// en la primera plana del manifest de VS Code (verificado contra la
-/// instalación real: `{"name": "Code", "version": "1.135.0", …}`).
+/// instalación real: `{"name": "Code", "version": "1.149.0", …}`).
 pub fn parse_package_version(json: &str) -> Result<Version, InstalledError> {
     let manifest: serde_json::Value = serde_json::from_str(json)
         .map_err(|e| InstalledError::Query(format!("package.json no es JSON válido: {e}")))?;
@@ -96,17 +96,18 @@ mod tests {
 
     #[test]
     fn lee_la_version_del_manifest_real() {
-        // Fragmento real de resources/app/package.json (1.135.0),
+        // Fragmento real de resources/app/package.json (1.149.0),
         // verificado contra la instalación de esta máquina.
         let json = r#"{
   "name": "Code",
-  "version": "1.135.0",
-  "distro": "c842171bd42ca4aef20b0a186c94d99edd763842",
+  "version": "1.149.0",
+  "packageManager": "pnpm@12.16.0",
+  "distro": "d055ea79d269c71f65f97affbdc59c6496491347",
   "author": { "name": "Microsoft Corporation" },
   "license": "MIT"
 }"#;
         let version = parse_package_version(json).unwrap();
-        assert_eq!(version.to_string(), "1.135.0");
+        assert_eq!(version.to_string(), "1.149.0");
     }
 
     #[test]
