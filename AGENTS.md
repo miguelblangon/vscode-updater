@@ -10,7 +10,7 @@ gráfica).
 
 | Qué | Comando | Notas |
 |---|---|---|
-| Tests | `cargo test` | 23 tests; no necesitan red ni root |
+| Tests | `cargo test` | 31 tests; no necesitan red ni root |
 | Ejecutar | `cargo run` | abre la ventana; requiere sesión gráfica |
 | Formato | `cargo fmt` | |
 | Lints | `cargo clippy` | |
@@ -25,10 +25,13 @@ gráfica).
   error con `Display` legible.
 - `src/adapters/` — implementaciones concretas: `github.rs` (releases
   de microsoft/vscode), `pacman.rs` (versión instalada), `aur.rs`
-  (paru + wrapper pkexec). El parseo de cada salida externa es una
-  función pura aparte, con sus tests.
+  (paru + wrapper pkexec, con salida en streaming y vigilante de la
+  descarga que mide bytes reales). El parseo de cada salida externa es
+  una función pura aparte, con sus tests.
 - `src/gui/` — adaptador iced (arquitectura Elm: `App`/`Message`/
-  `update`/`view`). Único sitio del proyecto que conoce iced.
+  `update`/`view`). Único sitio del proyecto que conoce iced. El
+  progreso en vivo viaja por una cola compartida que una «bomba»
+  (`Task::perform` encadenada) vacía cada 150 ms.
 - `src/main.rs` — raíz de composición: único sitio que conoce los
   tipos concretos y los conecta mediante `Arc<dyn Trait>`.
 

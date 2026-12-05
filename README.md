@@ -12,8 +12,11 @@ GitHub, y te la actualiza con un botón: `paru` reconstruye el paquete y
 - Tu versión instalada y la última disponible.
 - El veredicto: «Estás al día ✔» o «Hay una versión nueva disponible».
 - Un botón **Actualizar a X.Y.Z** que ejecuta la actualización real.
-- El registro de la actualización (salida de `paru`) para que veas qué
-  pasó de verdad.
+- **Barra de progreso en vivo**: durante la descarga se rellena con los
+  bytes reales (`120.3 MB de 287.8 MB (42%)`) y después muestra la fase
+  en la que va makepkg (compilando, instalando…).
+- El **registro en tiempo real** de la actualización (salida de `paru`)
+  para que veas qué pasó de verdad.
 
 ## Arquitectura
 
@@ -57,6 +60,6 @@ cargo run --release
 ## Desarrollo
 
 ```bash
-cargo test    # 23 tests unitarios (dominio + parseo de adaptadores)
+cargo test    # 31 tests unitarios (dominio + parseo + progreso)
 cargo clippy  # lints
 ```

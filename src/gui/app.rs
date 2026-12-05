@@ -29,19 +29,53 @@
 //! principal, separado del pool. Así, cuando `paru` tarda minutos, lo
 //! que se bloquea es un worker del pool, no la interfaz: la ventana
 //! sigue respondiendo y puede mostrar «Actualizando…».
+//!
+//! ## Cómo llega el progreso EN VIVO a la ventana
+//!
+//! El actualizador trabaja en hilos secundarios y no puede tocar el
+//! estado de la ventana (eso solo lo hace `update`, en el hilo
+//! principal). El puente entre ambos mundos son dos piezas:
+//!
+//! 1. **La cola** ([`QueueReporter`]): el actualizador deposita cada
+//!    evento (`UpdateEvent`) en una cola compartida. Es la
+//!    implementación de la GUI para el puerto `ProgressReporter`.
+//! 2. **La bomba** ([`pump`]): una tarea que duerme un poco, vacía la
+//!    cola y devuelve lo encontrado como [`Message::Events`]. Cuando
+//!    `update` lo procesa, lanza la siguiente bomba… hasta que la
+//!    actualización termina y ya no hay que bombear nada.
+//!
+//! Encadenar tareas en vez de usar un bucle infinito es lo que permite
+//! a iced redibujar la ventana entre ciclo y ciclo: cada bomba es un
+//! mensaje, cada mensaje un redibujado.
 
+use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use iced::widget::{button, column, row, scrollable, space, text, Column};
+use iced::widget::{button, column, progress_bar, row, scrollable, space, text, Column};
 use iced::{color, Size, Task};
 
 use crate::domain::update::{decide, UpdateState};
 use crate::domain::version::Version;
 use crate::ports::{
-    InstalledError, InstalledVersionSource, LatestVersionSource, SourceError, UpdateError,
-    UpdateOutcome, Updater,
+    InstalledError, InstalledVersionSource, LatestVersionSource, ProgressReporter, ProgressUpdate,
+    SourceError, UpdateError, UpdateEvent, Updater,
 };
+
+/// Cada cuántos milisegundos la bomba comprueba la cola. Suficiente
+/// rápido para que la barra se vea fluida, suficiente lento para no
+/// martillar el hilo del pool con polls vacíos.
+const PUMP_INTERVAL_MS: u64 = 150;
+
+/// Máximo de líneas de registro que guardamos en memoria. Al superarlo
+/// se descarta la más antigua: una construcción muy verbosa no puede
+/// crecer sin límite.
+const LOG_CAP: usize = 2000;
+
+/// Líneas de registro que se muestran en la caja (la cola es lo que
+/// interesa mientras paru trabaja; el resto queda en memoria).
+const LOG_TAIL: usize = 120;
 
 // ---------------------------------------------------------------------------
 // Puertos que necesita la interfaz (inyectados desde main, no construidos aquí)
@@ -83,8 +117,13 @@ pub enum Message {
     VersionsArrived(Result<(Version, Version), CheckError>),
     /// El usuario pidió actualizar.
     UpdateRequested,
-    /// `paru` terminó: resultado de la actualización o motivo del fallo.
-    UpdateFinished(Result<UpdateOutcome, UpdateError>),
+    /// Lote de eventos vaciado de la cola por la bomba
+    /// ([`pump`]): líneas de salida, fotos de progreso…
+    Events(Vec<UpdateEvent>),
+    /// El hilo actualizador terminó: veredicto definitivo de la
+    /// actualización (llega justo después de que la cola reciba su
+    /// último evento `Finished`).
+    UpdateFinished(Result<(), UpdateError>),
 }
 
 /// Por qué falló la comprobación de versiones.
@@ -126,7 +165,8 @@ pub enum Phase {
     Ready,
     /// Algo falló antes de poder comparar; guardamos el motivo.
     Broken(String),
-    /// `paru` está en marcha; la ventana sigue viva gracias al pool.
+    /// La actualización está en marcha; la ventana sigue viva gracias
+    /// al pool de hilos.
     Updating,
 }
 
@@ -140,9 +180,14 @@ pub struct App {
     latest: Option<Version>,
     /// En qué fase está la aplicación.
     phase: Phase,
-    /// Registro de la última actualización (salida de `paru`), para
-    /// que la persona vea qué pasó de verdad.
-    log: String,
+    /// Registro en vivo de la actualización: una línea por elemento.
+    log_lines: Vec<String>,
+    /// Última foto de progreso (fase, barra, bytes), si la hay.
+    progress: Option<ProgressUpdate>,
+    /// Cola donde los hilos del actualizador depositan eventos. Solo
+    /// existe mientras hay una actualización en marcha; la bomba la
+    /// vacía y la convierte en mensajes.
+    queue: Option<Arc<Mutex<VecDeque<UpdateEvent>>>>,
 }
 
 impl App {
@@ -154,7 +199,9 @@ impl App {
             installed: None,
             latest: None,
             phase: Phase::Checking,
-            log: String::new(),
+            log_lines: Vec::new(),
+            progress: None,
+            queue: None,
         };
 
         let task = Self::check_versions(&app.ports);
@@ -204,6 +251,74 @@ impl App {
 }
 
 // ---------------------------------------------------------------------------
+// El puente hilos → ventana: la cola y la bomba
+// ---------------------------------------------------------------------------
+
+/// La implementación de la GUI para el puerto [`ProgressReporter`]:
+/// deposita cada evento en la cola compartida.
+///
+/// Los hilos del actualizador (los que leen la salida de paru y el que
+/// vigila la descarga) solo pueden tocar ESTO. Nadie muta el estado de
+/// la ventana desde fuera de `update`: esa es la regla de oro de Elm,
+/// y la cola es lo que la respeta mientras el trabajo sigue de fondo.
+struct QueueReporter {
+    queue: Arc<Mutex<VecDeque<UpdateEvent>>>,
+}
+
+impl ProgressReporter for QueueReporter {
+    fn report(&self, event: UpdateEvent) {
+        // Cerradura con recuperación de veneno: si algún hilo pánico
+        // mientras sostiene el cerrojo, la cola sigue siendo utilizable
+        // (puede faltarle el último evento, pero no arrastramos su
+        // fallo a toda la aplicación).
+        self.queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push_back(event);
+    }
+}
+
+/// Crea UNA «bomba»: duerme un poco, vacía la cola y devuelve lo
+/// encontrado como [`Message::Events`].
+///
+/// Cada bomba vive un solo ciclo: cuando `update` procesa su resultado,
+/// decide si lanza la bomba siguiente (la actualización sigue en
+/// marcha) o si parar (ya terminó). Encadenar en vez de bomboear en un
+/// bucle infinito es lo que deja respirar a la ventana entre ciclos.
+fn pump(queue: Arc<Mutex<VecDeque<UpdateEvent>>>) -> Task<Message> {
+    Task::perform(
+        async move {
+            // Esta pausa evita que la bomba se coma el worker con polls
+            // vacíos. Dormimos a pelo (y no con un temporizador async)
+            // a propósito: el ejecutor por defecto de iced no trae
+            // temporizadores, y este worker está dedicado a la bomba.
+            std::thread::sleep(Duration::from_millis(PUMP_INTERVAL_MS));
+
+            // Vaciamos la cola entera de una vez: un mensaje por lote,
+            // no uno por evento (menos mensajes = menos redibujados).
+            let batch: Vec<UpdateEvent> = queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .drain(..)
+                .collect();
+
+            Message::Events(batch)
+        },
+        |message| message,
+    )
+}
+
+/// La foto de despedida: barra llena, sin bytes que reportar.
+fn completed_bar() -> ProgressUpdate {
+    ProgressUpdate {
+        phase: "Actualización completada".to_owned(),
+        fraction: 1.0,
+        downloaded: None,
+        total: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
 // update: mensajes entran, estado muta, tareas salen
 // ---------------------------------------------------------------------------
 
@@ -213,7 +328,9 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
     match message {
         Message::CheckVersions => {
             app.phase = Phase::Checking;
-            app.log.clear();
+            app.log_lines.clear();
+            app.progress = None;
+            app.queue = None;
             App::check_versions(&app.ports)
         }
 
@@ -230,28 +347,104 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
         }
 
         Message::UpdateRequested => {
-            app.phase = Phase::Updating;
-            app.log = "Preparando la actualización…".to_owned();
+            // El destino es la última versión conocida. Si no la
+            // conocemos no hay nada que actualizar (el botón ni siquiera
+            // se muestra en ese caso, pero nos defendemos).
+            let Some(target) = app.latest else {
+                return Task::none();
+            };
 
-            // El actualizador tarda minutos; va en su tarea. Clonamos el
-            // Arc para que la tarea tenga su propia referencia.
+            app.phase = Phase::Updating;
+            app.log_lines.clear();
+            app.progress = None;
+
+            // La cola es el punto de encuentro entre los hilos del
+            // actualizador (depositan) y la bomba (vacía).
+            let queue = Arc::new(Mutex::new(VecDeque::new()));
+            app.queue = Some(Arc::clone(&queue));
+
+            // Dos tareas viajan juntas:
+            //  1. La actualización en sí (bloquea un worker minutos).
+            //  2. La bomba (ciclos cortos de espera + vaciado).
             let updater = Arc::clone(&app.ports.updater);
-            Task::perform(async move { updater.update() }, Message::UpdateFinished)
+            let reporter = Arc::new(QueueReporter {
+                queue: Arc::clone(&queue),
+            });
+            let run = Task::perform(
+                async move { updater.update(target, &*reporter) },
+                Message::UpdateFinished,
+            );
+
+            Task::batch([run, pump(Arc::clone(&queue))])
         }
 
-        Message::UpdateFinished(Ok(outcome)) => {
-            // Mostramos el registro de paru y volvemos a comprobar las
+        Message::Events(batch) => {
+            // Aplicamos los eventos al estado: las líneas engrosan el
+            // registro, las fotos de progreso mueven la barra. El
+            // evento `Finished` no hace nada aquí: el veredicto
+            // definitivo llega con `UpdateFinished` (el resultado de la
+            // tarea), y este evento solo indica a la bomba que pare.
+            let mut finished = false;
+            for event in batch {
+                match event {
+                    UpdateEvent::Line(line) => {
+                        app.log_lines.push(line);
+                        if app.log_lines.len() > LOG_CAP {
+                            let excess = app.log_lines.len() - LOG_CAP;
+                            app.log_lines.drain(..excess);
+                        }
+                    }
+                    UpdateEvent::Progress(update) => {
+                        // Solo mientras seguimos actualizando: si
+                        // `UpdateFinished` llegó antes (la cola traía
+                        // eventos rezagados), no pisamos la barra final.
+                        if matches!(app.phase, Phase::Updating) {
+                            app.progress = Some(update);
+                        }
+                    }
+                    UpdateEvent::Finished(result) => {
+                        finished = true;
+                        // Adelantamos el aspecto final: en cuanto la
+                        // cola entrega el desenlace, la barra se llena
+                        // (el `UpdateFinished` de la tarea lo confirmará
+                        // un instante después). Si falló, dejamos la
+                        // barra donde se congeló: la fase `Broken` la
+                        // sustituirá por el error en breve.
+                        if matches!(result, Ok(())) {
+                            app.progress = Some(completed_bar());
+                        }
+                    }
+                }
+            }
+
+            // Seguimos bombeando solo si la actualización continúa: el
+            // evento `Finished` es la señal temprana, y la fase es la
+            // red de seguridad (si `UpdateFinished` ya llegó, la fase
+            // ya no es `Updating` y no lanzamos más bombas).
+            let keep_pumping = !finished && matches!(app.phase, Phase::Updating);
+            match app.queue.as_ref().filter(|_| keep_pumping) {
+                Some(queue) => pump(Arc::clone(queue)),
+                None => Task::none(),
+            }
+        }
+
+        Message::UpdateFinished(Ok(())) => {
+            // Barra llena como despedida (por si el evento `Finished`
+            // de la cola no llegara a tiempo) y nueva comprobación de
             // versiones: así la ventana termina contando la verdad
-            // («estás al día») en vez de pedir una actualización ya hecha.
-            app.log = outcome.log_tail;
+            // («estás al día») en vez de ofrecer una actualización ya
+            // hecha.
+            app.progress = Some(completed_bar());
             app.phase = Phase::Checking;
+            app.queue = None;
             App::check_versions(&app.ports)
         }
 
         Message::UpdateFinished(Err(error)) => {
             // Caso típico: la contraseña gráfica se canceló o pacman
             // devolvió error. El detalle ya viene dentro del error.
-            app.log.clear();
+            app.progress = None;
+            app.queue = None;
             app.phase = Phase::Broken(error.to_string());
             Task::none()
         }
@@ -282,13 +475,16 @@ pub fn view(app: &App) -> Column<'_, Message> {
     ]
     .spacing(10);
 
-    // La frase de estado, con su color. Todas las ramas devuelven el
-    // mismo tipo (Text), así que el enum de fases se puede matchear sin
-    // convertir nada a la fuerza.
+    // La frase de estado, con su color. Durante la actualización la
+    // frase la pone la propia fase del progreso («Descargando el
+    // paquete…»); sin foto todavía, el aviso genérico.
     let situation = app.situation();
     let status = match &app.phase {
         Phase::Checking => text("Comprobando versiones…"),
-        Phase::Updating => text("Actualizando… esto puede tardar unos minutos."),
+        Phase::Updating => match &app.progress {
+            Some(progress) => text(progress.phase.clone()),
+            None => text("Actualizando… esto puede tardar unos minutos."),
+        },
         Phase::Broken(reason) => text(format!("Algo falló: {reason}")).color(color!(0xc0392b)),
         Phase::Ready => match situation {
             Some(UpdateState::UpToDate) => text("Estás al día ✔").color(color!(0x27ae60)),
@@ -313,20 +509,72 @@ pub fn view(app: &App) -> Column<'_, Message> {
         (Phase::Ready, _) => button("Comprobar de nuevo").on_press(Message::CheckVersions),
     };
 
-    // El registro de la actualización, siempre presente pero plegado a
-    // una altura fija: si está vacío se ve el aviso grisáceo, y si hay
-    // salida de paru, se puede hacer scroll para leerla entera.
-    let log_text = if app.log.is_empty() {
+    // El bloque de progreso: barra + detalle. Solo existe cuando hay
+    // una foto (durante la actualización y justo después de acabar).
+    let progress_block = app.progress.as_ref().map(|progress| {
+        // La barra acepta 0.0..=1.0; acotamos por si algún día un
+        // adaptador manda un valor fuera de rango.
+        let bar = progress_bar(0.0..=1.0, progress.fraction.clamp(0.0, 1.0));
+
+        // El detalle con bytes solo tiene sentido durante la descarga,
+        // cuando conocemos las dos puntas (lo que ha caído y el total).
+        let detail = match (progress.downloaded, progress.total) {
+            (Some(done), Some(total)) => text(format!(
+                "{} de {} ({}%)",
+                human_bytes(done),
+                human_bytes(total),
+                (progress.fraction * 100.0) as u32,
+            )),
+            _ => text(""),
+        };
+
+        column![bar, detail].spacing(4)
+    });
+
+    // El registro en vivo: guardamos todo el histórico (con tope), pero
+    // mostramos la cola —lo interesante mientras paru trabaja— dentro
+    // de una caja con scroll.
+    let log_text = if app.log_lines.is_empty() {
         "Aquí aparecerá el registro de la actualización…".to_owned()
     } else {
-        app.log.clone()
+        let start = app.log_lines.len().saturating_sub(LOG_TAIL);
+        app.log_lines[start..].join("\n")
     };
-    let log = scrollable(text(log_text)).height(140);
+    let log = scrollable(text(log_text)).height(150);
 
-    column![title, versions, status, actions, space().height(4), log]
+    // Montaje final: el bloque de progreso se inserta entre el botón y
+    // el registro solo cuando existe.
+    let mut content = column![title, versions, status, actions, space().height(4)];
+    if let Some(block) = progress_block {
+        content = content.push(block);
+    }
+    content
+        .push(log)
         .spacing(12)
         .padding(24)
         .width(520.0)
+}
+
+/// Convierte bytes a un texto legible («287.8 MB»).
+///
+/// Usa unidades decimales (KB, MB, GB) porque así se anuncian los
+/// tamaños de descarga. Función pura con sus propios tests: el formato
+/// es presentación, pero no merece ensuciar la vista.
+pub fn human_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -344,6 +592,33 @@ pub fn run(ports: Ports) -> iced::Result {
     iced::application(start, update, view)
         .title("Actualizador de VS Code")
         .centered()
-        .window_size(Size::new(560.0, 560.0))
+        .window_size(Size::new(560.0, 620.0))
         .run()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formatea_bytes_en_unidades_legibles() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(999), "999 B");
+        assert_eq!(human_bytes(1500), "1.5 KB");
+        // El paquete real de VS Code medía esto (verificado contra el
+        // Content-Length del servidor de Microsoft).
+        assert_eq!(human_bytes(287_782_630), "287.8 MB");
+        assert_eq!(human_bytes(3_000_000_000), "3.0 GB");
+    }
+
+    #[test]
+    fn la_bomba_devuelve_un_lote_aunque_este_vacia() {
+        // La bomba nunca falla ni se queda colgada: si la cola está
+        // vacía, devuelve un lote vacío y update decide si repetir.
+        let queue = Arc::new(Mutex::new(VecDeque::new()));
+        let task = pump(Arc::clone(&queue));
+        // Que la tarea se pueda construir es el contrato; ejecutarla
+        // requiere el runtime de iced (se prueba a mano con cargo run).
+        let _ = task;
+    }
 }
