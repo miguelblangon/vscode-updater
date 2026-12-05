@@ -23,12 +23,11 @@ _Última actualización: 2026-12-05_
   el desarrollo a propósito (regla de `AGENTS.md`: es la máquina del
   usuario). La lógica está fijada por tests y la URL verificada con
   `curl -I`; el flujo completo lo prueba el usuario con el botón.
-- 📋 La instalación actual de VS Code de esta máquina es la del AUR
-  (1.135.0 vía pacman); la app solo mira `~/.local/apps/vscode`, así
-  que la primera pulsación de **Instalar** creará la instalación por
-  tarball junto a ella. Conviven sin pisarse; si el usuario quiere
-  quitar la del sistema, es su decisión (`paru -R
-  visual-studio-code-bin`, fuera del alcance de la app).
+- 📝 Estado de la máquina (verificado el 2026-12-05): VS Code
+  **1.149.0** instalado por tarball en `~/.local/apps/vscode`
+  (lo dejó `install_vscode.sh`; el antiguo paquete del AUR se
+  desinstaló). La última versión en GitHub es también 1.149.0, así que
+  la app muestra «Estás al día ✔».
 - 📋 Sin CI: propuesta futura, GitHub Actions con `cargo test` en push.
 - 📋 Sin LICENSE (decidir: MIT es lo habitual para esto).
 - 📋 Sin PKGBUILD propio: la app se compila/instala a mano con cargo.

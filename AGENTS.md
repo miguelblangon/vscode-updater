@@ -66,7 +66,7 @@ root, sin contraseña y sin sistema de paquetes de por medio.
   403 288 354 B para la 1.149.0).
 - La versión instalada vive en la clave `"version"` de primer nivel de
   `resources/app/package.json` (verificado contra la instalación real:
-  `{"name": "Code", "version": "1.135.0", …}`).
+  `{"name": "Code", "version": "1.149.0", …}`).
 - iced **0.14** cambió la API de aplicación: se usa
   `iced::application(boot, update, view)`; los patrones de iced 0.13
   (`Sandbox`, `Program` manual) ya no existen.
