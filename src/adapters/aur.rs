@@ -76,11 +76,7 @@ impl ParuUpdater {
     /// Escribe el wrapper pkexec y lo deja ejecutable.
     fn write_wrapper(&self) -> Result<PathBuf, UpdateError> {
         fs::create_dir_all(&self.data_dir).map_err(|e| {
-            UpdateError::Failed(format!(
-                "no pude crear {}: {}",
-                self.data_dir.display(),
-                e
-            ))
+            UpdateError::Failed(format!("no pude crear {}: {}", self.data_dir.display(), e))
         })?;
 
         let path = self.data_dir.join(WRAPPER_NAME);
@@ -91,8 +87,9 @@ impl ParuUpdater {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
-                .map_err(|e| UpdateError::Failed(format!("no pude dar permisos al wrapper: {}", e)))?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).map_err(|e| {
+                UpdateError::Failed(format!("no pude dar permisos al wrapper: {}", e))
+            })?;
         }
 
         Ok(path)
@@ -117,7 +114,11 @@ impl Updater for ParuUpdater {
 impl ParuUpdater {
     /// El trabajo de verdad: comprobar herramientas, lanzar paru y
     /// leer su salida en vivo.
-    fn run_update(&self, target: Version, report: &dyn ProgressReporter) -> Result<(), UpdateError> {
+    fn run_update(
+        &self,
+        target: Version,
+        report: &dyn ProgressReporter,
+    ) -> Result<(), UpdateError> {
         // 1. Sin paru no hay reconstrucción AUR posible: error claro.
         let paru_ok = Command::new("paru")
             .arg("--version")
@@ -136,9 +137,10 @@ impl ParuUpdater {
         // 3. paru construye como usuario e instala a través del wrapper.
         //    --noconfirm: paru no pregunta (la pregunta es la contraseña
         //    gráfica que pide pkexec). --needed: si ya está al día, no
-        //    reconstruye nada.
+        //    reconstruye nada. --cleanafter: makepkg borra los fuentes
+        //    de la construcción tras instalar (limpieza automática).
         let mut child = Command::new("paru")
-            .args(["-S", "--noconfirm", "--needed", "--sudo"])
+            .args(["-S", "--noconfirm", "--needed", "--cleanafter", "--sudo"])
             .arg(&wrapper)
             .arg(PACKAGE)
             .stdout(Stdio::piped())
@@ -146,8 +148,14 @@ impl ParuUpdater {
             .spawn()
             .map_err(|e| UpdateError::Failed(format!("no pude ejecutar paru: {}", e)))?;
 
-        let stdout = child.stdout.take().expect("acabamos de pedir stdout con pipe");
-        let stderr = child.stderr.take().expect("acabamos de pedir stderr con pipe");
+        let stdout = child
+            .stdout
+            .take()
+            .expect("acabamos de pedir stdout con pipe");
+        let stderr = child
+            .stderr
+            .take()
+            .expect("acabamos de pedir stderr con pipe");
 
         // 4. Tres hilos bajo un `thread::scope`: dos lectores de la
         //    salida y un vigilante de la descarga. El scope garantiza
@@ -186,7 +194,10 @@ impl ParuUpdater {
         match waited {
             Ok(status) if status.success() => Ok(()),
             Ok(_) => Err(UpdateError::Failed(error_detail(&collected))),
-            Err(e) => Err(UpdateError::Failed(format!("no pude esperar a paru: {}", e))),
+            Err(e) => Err(UpdateError::Failed(format!(
+                "no pude esperar a paru: {}",
+                e
+            ))),
         }
     }
 }
@@ -196,18 +207,16 @@ impl ParuUpdater {
 /// Se ejecuta en su propio hilo (uno por cada pipe, stdout y stderr).
 /// Además de reenviar cada línea, detecta las marcas de fase de
 /// makepkg/pacman y mueve la barra de progreso.
-fn pump_stream(
-    stream: impl Read,
-    report: &dyn ProgressReporter,
-    collected: &Mutex<Vec<String>>,
-) {
+fn pump_stream(stream: impl Read, report: &dyn ProgressReporter, collected: &Mutex<Vec<String>>) {
     for line in BufReader::new(stream).lines() {
         // Si una línea no es UTF-8 la saltamos: mejor perder una línea
         // que morir por ella.
         let Ok(line) = line else { continue };
 
         // Guardamos copia para el detalle de un error futuro.
-        let mut guard = collected.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut guard = collected
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.push(line.clone());
         if guard.len() > COLLECTED_LINES {
             let excess = guard.len() - COLLECTED_LINES;
@@ -353,9 +362,7 @@ pub fn deb_flavor(arch: &str) -> Option<(&'static str, &'static str)> {
 
 /// URL de descarga del paquete para una versión y un sabor dados.
 fn download_url(target: Version, url_flavor: &str) -> String {
-    format!(
-        "https://update.code.visualstudio.com/{target}/linux-deb-{url_flavor}/stable"
-    )
+    format!("https://update.code.visualstudio.com/{target}/linux-deb-{url_flavor}/stable")
 }
 
 /// Pide al servidor el tamaño total del paquete (cabecera HEAD).
@@ -405,20 +412,20 @@ pub fn find_download(dir: &Path, name: &str) -> Option<PathBuf> {
 
 /// Últimas líneas del registro, como detalle de un error.
 fn error_detail(collected: &Mutex<Vec<String>>) -> String {
-    let guard = collected.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let guard = collected
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let start = guard.len().saturating_sub(20);
     guard[start..].join("\n")
 }
 
 /// Directorio XDG con alternativa en el home (`~/.local/share`…).
 fn xdg_dir(var: &str, fallback: &str) -> PathBuf {
-    std::env::var_os(var)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let home = std::env::var_os("HOME")
-                .expect("HOME debería estar definido en una sesión de escritorio");
-            Path::new(&home).join(fallback)
-        })
+    std::env::var_os(var).map(PathBuf::from).unwrap_or_else(|| {
+        let home = std::env::var_os("HOME")
+            .expect("HOME debería estar definido en una sesión de escritorio");
+        Path::new(&home).join(fallback)
+    })
 }
 
 #[cfg(test)]
@@ -427,7 +434,8 @@ mod tests {
 
     #[test]
     fn detecta_la_fase_de_preparacion() {
-        let (phase, fraction) = detect_phase("==> Making package: visual-studio-code-bin 1.149.0-1").unwrap();
+        let (phase, fraction) =
+            detect_phase("==> Making package: visual-studio-code-bin 1.149.0-1").unwrap();
         assert_eq!(phase, "Preparando la compilación…");
         assert_eq!(fraction, 0.05);
     }
@@ -437,7 +445,8 @@ mod tests {
         let (phase, _) = detect_phase("==> Retrieving sources...").unwrap();
         assert_eq!(phase, "Descargando el paquete…");
 
-        let (phase, fraction) = detect_phase("==> Validating source files with sha256sums...").unwrap();
+        let (phase, fraction) =
+            detect_phase("==> Validating source files with sha256sums...").unwrap();
         assert_eq!(phase, "Verificando la descarga…");
         assert_eq!(fraction, 0.45);
     }

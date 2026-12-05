@@ -28,7 +28,9 @@ impl GitHubLatest {
         let client = reqwest::blocking::Client::builder()
             .user_agent("vscode-updater")
             .build()
-            .map_err(|e| SourceError::Network(format!("no se pudo crear el cliente HTTP: {}", e)))?;
+            .map_err(|e| {
+                SourceError::Network(format!("no se pudo crear el cliente HTTP: {}", e))
+            })?;
         Ok(Self { client })
     }
 }

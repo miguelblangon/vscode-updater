@@ -56,7 +56,10 @@ pub fn parse_pacman_query(stdout: &str) -> Result<Version, InstalledError> {
     let upstream = full_version.split('-').next().unwrap_or(full_version);
 
     upstream.parse::<Version>().map_err(|e| {
-        InstalledError::Query(format!("la versión '{}' no la entendí: {}", full_version, e))
+        InstalledError::Query(format!(
+            "la versión '{}' no la entendí: {}",
+            full_version, e
+        ))
     })
 }
 

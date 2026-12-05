@@ -53,14 +53,14 @@ use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use iced::widget::{button, column, progress_bar, row, scrollable, space, text, Column};
-use iced::{color, Size, Task};
+use iced::widget::{Column, button, column, progress_bar, row, scrollable, space, text};
+use iced::{Size, Task, color};
 
-use crate::domain::update::{decide, UpdateState};
+use crate::domain::update::{UpdateState, decide};
 use crate::domain::version::Version;
 use crate::ports::{
-    InstalledError, InstalledVersionSource, LatestVersionSource, ProgressReporter, ProgressUpdate,
-    SourceError, UpdateError, UpdateEvent, Updater,
+    CleanError, Cleaner, InstalledError, InstalledVersionSource, LatestVersionSource,
+    ProgressReporter, ProgressUpdate, SourceError, UpdateError, UpdateEvent, Updater,
 };
 
 /// Cada cuántos milisegundos la bomba comprueba la cola. Suficiente
@@ -99,6 +99,8 @@ pub struct Ports {
     pub latest: Arc<dyn LatestVersionSource + Send + Sync>,
     /// Ejecuta la actualización real del sistema.
     pub updater: Arc<dyn Updater + Send + Sync>,
+    /// Limpia la caché de pacman y los paquetes huérfanos.
+    pub cleaner: Arc<dyn Cleaner + Send + Sync>,
 }
 
 // ---------------------------------------------------------------------------
@@ -124,6 +126,12 @@ pub enum Message {
     /// actualización (llega justo después de que la cola reciba su
     /// último evento `Finished`).
     UpdateFinished(Result<(), UpdateError>),
+    /// El usuario pidió limpiar. La primera pulsación solo pide
+    /// confirmación; la segunda ejecuta la limpieza de verdad.
+    CleanRequested,
+    /// La limpieza terminó: registro combinado de lo hecho, o el motivo
+    /// del fallo.
+    CleanFinished(Result<String, CleanError>),
 }
 
 /// Por qué falló la comprobación de versiones.
@@ -168,6 +176,8 @@ pub enum Phase {
     /// La actualización está en marcha; la ventana sigue viva gracias
     /// al pool de hilos.
     Updating,
+    /// La limpieza (caché + huérfanos) está en marcha.
+    Cleaning,
 }
 
 /// El estado completo de la ventana.
@@ -188,6 +198,9 @@ pub struct App {
     /// existe mientras hay una actualización en marcha; la bomba la
     /// vacía y la convierte en mensajes.
     queue: Option<Arc<Mutex<VecDeque<UpdateEvent>>>>,
+    /// La limpieza pide confirmación: la primera pulsación la marca, la
+    /// segunda ejecuta. Cualquier otro mensaje la descarta.
+    clean_confirm: bool,
 }
 
 impl App {
@@ -202,6 +215,7 @@ impl App {
             log_lines: Vec::new(),
             progress: None,
             queue: None,
+            clean_confirm: false,
         };
 
         let task = Self::check_versions(&app.ports);
@@ -229,9 +243,7 @@ impl App {
             // mensaje que entiende update. Prioridad al error de la
             // versión instalada: sin ella, la comparación no tiene caso.
             |(installed, latest)| match (installed, latest) {
-                (Ok(installed), Ok(latest)) => {
-                    Message::VersionsArrived(Ok((installed, latest)))
-                }
+                (Ok(installed), Ok(latest)) => Message::VersionsArrived(Ok((installed, latest))),
                 (Err(error), _) => Message::VersionsArrived(Err(CheckError::Installed(error))),
                 (_, Err(error)) => Message::VersionsArrived(Err(CheckError::Latest(error))),
             },
@@ -325,6 +337,11 @@ fn completed_bar() -> ProgressUpdate {
 /// Procesa un mensaje. Devuelve la tarea de fondo que corresponda
 /// ( [`Task::none`] si no hay ninguna).
 pub fn update(app: &mut App, message: Message) -> Task<Message> {
+    // La confirmación de limpieza es frágil a propósito: cualquier otra
+    // interacción la descarta, así «confirmar» nunca queda colgado sin
+    // más. Leemos el valor anterior ANTES de pisarlo.
+    let previous_confirm = std::mem::replace(&mut app.clean_confirm, false);
+
     match message {
         Message::CheckVersions => {
             app.phase = Phase::Checking;
@@ -448,6 +465,43 @@ pub fn update(app: &mut App, message: Message) -> Task<Message> {
             app.phase = Phase::Broken(error.to_string());
             Task::none()
         }
+
+        Message::CleanRequested => {
+            if !previous_confirm {
+                // Primera pulsación: pide confirmación en vez de borrar.
+                app.clean_confirm = true;
+                return Task::none();
+            }
+
+            // Segunda pulsación: a limpiar. Tarda segundos (no minutos)
+            // pero también bloquea: va en su tarea, como el resto.
+            app.phase = Phase::Cleaning;
+            app.log_lines.clear();
+
+            let cleaner = Arc::clone(&app.ports.cleaner);
+            Task::perform(async move { cleaner.clean() }, Message::CleanFinished)
+        }
+
+        Message::CleanFinished(Ok(log)) => {
+            // El registro de la limpieza ocupa el sitio del anterior.
+            // Limpiar no cambia las versiones instaladas, así que
+            // volvemos al reposo… o, si llegamos aquí desde «Algo
+            // falló» sin versiones conocidas, las volvemos a pedir.
+            app.log_lines = log.lines().map(str::to_owned).collect();
+            if app.installed.is_some() && app.latest.is_some() {
+                app.phase = Phase::Ready;
+                Task::none()
+            } else {
+                app.phase = Phase::Checking;
+                App::check_versions(&app.ports)
+            }
+        }
+
+        Message::CleanFinished(Err(error)) => {
+            // Caso típico: la ventana de contraseña se canceló.
+            app.phase = Phase::Broken(error.to_string());
+            Task::none()
+        }
     }
 }
 
@@ -485,6 +539,7 @@ pub fn view(app: &App) -> Column<'_, Message> {
             Some(progress) => text(progress.phase.clone()),
             None => text("Actualizando… esto puede tardar unos minutos."),
         },
+        Phase::Cleaning => text("Limpiando el sistema…"),
         Phase::Broken(reason) => text(format!("Algo falló: {reason}")).color(color!(0xc0392b)),
         Phase::Ready => match situation {
             Some(UpdateState::UpToDate) => text("Estás al día ✔").color(color!(0x27ae60)),
@@ -496,9 +551,10 @@ pub fn view(app: &App) -> Column<'_, Message> {
     // El botón principal cambia según la fase. Un botón sin
     // `on_press` queda deshabilitado automáticamente en iced: así
     // «Comprobando…» y «Actualizando…» no se pueden pulsar dos veces.
-    let actions = match (&app.phase, situation) {
+    let main_action = match (&app.phase, situation) {
         (Phase::Checking, _) => button("Comprobando…"),
         (Phase::Updating, _) => button("Actualizando…"),
+        (Phase::Cleaning, _) => button("Espera…"),
         (Phase::Broken(_), _) => button("Reintentar").on_press(Message::CheckVersions),
         (Phase::Ready, Some(UpdateState::UpdateAvailable)) => {
             let target = app.latest.map_or_else(|| "?".to_owned(), |v| v.to_string());
@@ -508,6 +564,25 @@ pub fn view(app: &App) -> Column<'_, Message> {
         }
         (Phase::Ready, _) => button("Comprobar de nuevo").on_press(Message::CheckVersions),
     };
+
+    // El botón de limpieza, con su doble pulsación: borrar ficheros del
+    // sistema nunca debe ser un accidente. Y mientras una operación va
+    // en marcha (comprobar, actualizar, limpiar), la otra se muestra
+    // deshabilitada: un botón sin `on_press` lo está solo.
+    let clean_action = match app.phase {
+        Phase::Cleaning => button("Limpiando…"),
+        Phase::Checking | Phase::Updating => button("Limpiar…"),
+        Phase::Ready | Phase::Broken(_) if app.clean_confirm => {
+            button(text("¿Seguro? Pulsa de nuevo para limpiar"))
+                .style(button::danger)
+                .on_press(Message::CleanRequested)
+        }
+        Phase::Ready | Phase::Broken(_) => {
+            button("Limpiar caché").on_press(Message::CleanRequested)
+        }
+    };
+
+    let actions = row![main_action, clean_action].spacing(8);
 
     // El bloque de progreso: barra + detalle. Solo existe cuando hay
     // una foto (durante la actualización y justo después de acabar).
@@ -548,11 +623,7 @@ pub fn view(app: &App) -> Column<'_, Message> {
     if let Some(block) = progress_block {
         content = content.push(block);
     }
-    content
-        .push(log)
-        .spacing(12)
-        .padding(24)
-        .width(520.0)
+    content.push(log).spacing(12).padding(24).width(520.0)
 }
 
 /// Convierte bytes a un texto legible («287.8 MB»).

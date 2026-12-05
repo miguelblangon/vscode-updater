@@ -10,7 +10,7 @@ gráfica).
 
 | Qué | Comando | Notas |
 |---|---|---|
-| Tests | `cargo test` | 31 tests; no necesitan red ni root |
+| Tests | `cargo test` | 34 tests; no necesitan red ni root |
 | Ejecutar | `cargo run` | abre la ventana; requiere sesión gráfica |
 | Formato | `cargo fmt` | |
 | Lints | `cargo clippy` | |
@@ -26,8 +26,9 @@ gráfica).
 - `src/adapters/` — implementaciones concretas: `github.rs` (releases
   de microsoft/vscode), `pacman.rs` (versión instalada), `aur.rs`
   (paru + wrapper pkexec, con salida en streaming y vigilante de la
-  descarga que mide bytes reales). El parseo de cada salida externa es
-  una función pura aparte, con sus tests.
+  descarga que mide bytes reales), `clean.rs` (paccache + huérfanos vía
+  pkexec directo). El parseo de cada salida externa es una función pura
+  aparte, con sus tests.
 - `src/gui/` — adaptador iced (arquitectura Elm: `App`/`Message`/
   `update`/`view`). Único sitio del proyecto que conoce iced. El
   progreso en vivo viaja por una cola compartida que una «bomba»

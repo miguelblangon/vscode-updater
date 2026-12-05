@@ -40,6 +40,7 @@ mod ports;
 use std::sync::Arc;
 
 use adapters::aur::ParuUpdater;
+use adapters::clean::SystemCleaner;
 use adapters::github::GitHubLatest;
 use adapters::pacman::PacmanInstalled;
 use gui::app::Ports;
@@ -69,5 +70,6 @@ fn build_ports() -> Result<Ports, String> {
         installed: Arc::new(PacmanInstalled),
         latest: Arc::new(latest),
         updater: Arc::new(updater),
+        cleaner: Arc::new(SystemCleaner),
     })
 }

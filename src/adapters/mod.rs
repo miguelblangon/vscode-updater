@@ -6,5 +6,6 @@
 //! unitarias: así la lógica se verifica sin red ni sistema.
 
 pub mod aur;
+pub mod clean;
 pub mod github;
 pub mod pacman;

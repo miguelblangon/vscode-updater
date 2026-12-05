@@ -17,6 +17,9 @@ GitHub, y te la actualiza con un botón: `paru` reconstruye el paquete y
   en la que va makepkg (compilando, instalando…).
 - El **registro en tiempo real** de la actualización (salida de `paru`)
   para que veas qué pasó de verdad.
+- El botón **Limpiar caché** (con doble confirmación): borra las
+  versiones viejas de la caché de pacman (`paccache -r`, conserva las 3
+  más recientes) y elimina los paquetes huérfanos.
 
 ## Arquitectura
 
@@ -60,6 +63,6 @@ cargo run --release
 ## Desarrollo
 
 ```bash
-cargo test    # 31 tests unitarios (dominio + parseo + progreso)
+cargo test    # 34 tests unitarios (dominio + parseo + progreso + limpieza)
 cargo clippy  # lints
 ```

@@ -62,7 +62,9 @@ impl fmt::Display for InstalledError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             InstalledError::NotInstalled => write!(f, "VS Code no está instalado (vía AUR)"),
-            InstalledError::Query(detail) => write!(f, "no se pudo consultar el paquete: {}", detail),
+            InstalledError::Query(detail) => {
+                write!(f, "no se pudo consultar el paquete: {}", detail)
+            }
         }
     }
 }
@@ -145,3 +147,37 @@ impl fmt::Display for UpdateError {
 }
 
 impl std::error::Error for UpdateError {}
+
+/// Puerto para la limpieza del sistema después de actualizar.
+///
+/// Actualizar instala paquetes nuevos; limpiar recupera el espacio que
+/// las versiones viejas y los paquetes huérfanos dejan atrás. Son
+/// operaciones separadas a propósito: quien usa la app puede querer
+/// actualizar sin limpiar, o limpiar sin actualizar.
+pub trait Cleaner {
+    /// Ejecuta la limpieza y devuelve el registro combinado de todo lo
+    /// hecho (para mostrarlo en la ventana). Es **bloqueante**: quien
+    /// llame a esto debe hacerlo en un hilo secundario.
+    fn clean(&self) -> Result<String, CleanError>;
+}
+
+/// Por qué falló la limpieza.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CleanError {
+    /// Falta una herramienta necesaria (pkexec, paccache…).
+    ToolMissing(String),
+    /// La herramienta existió pero la limpieza falló: elevación
+    /// cancelada, pacman en error…
+    Failed(String),
+}
+
+impl fmt::Display for CleanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CleanError::ToolMissing(detail) => write!(f, "herramienta faltante: {}", detail),
+            CleanError::Failed(detail) => write!(f, "la limpieza falló: {}", detail),
+        }
+    }
+}
+
+impl std::error::Error for CleanError {}

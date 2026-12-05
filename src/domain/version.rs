@@ -58,11 +58,13 @@ impl FromStr for Version {
         // Lee el siguiente componente y lo convierte a número, con un
         // mensaje de error que dice qué falló y en qué parte.
         let next_number = |part: Option<&str>, component: &str| -> Result<u32, VersionError> {
-            let part = part.ok_or_else(|| {
-                invalid(text, format!("le falta la componente {}", component))
-            })?;
+            let part =
+                part.ok_or_else(|| invalid(text, format!("le falta la componente {}", component)))?;
             part.parse::<u32>().map_err(|_| {
-                invalid(text, format!("'{}' no es un número (componente {})", part, component))
+                invalid(
+                    text,
+                    format!("'{}' no es un número (componente {})", part, component),
+                )
             })
         };
 
@@ -102,7 +104,8 @@ mod tests {
     /// Versión válida de conveniencia: si una versión de prueba no
     /// parsea, el test falla ruidosamente en vez de esconder el fallo.
     fn version(text: &str) -> Version {
-        text.parse().expect("la versión de prueba debería ser válida")
+        text.parse()
+            .expect("la versión de prueba debería ser válida")
     }
 
     #[test]
